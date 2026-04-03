@@ -1,0 +1,7 @@
+cryptography
+numpy
+pandas
+pynput
+pyinstaller
+pyod
+scikit-learn
