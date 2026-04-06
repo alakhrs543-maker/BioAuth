@@ -5,9 +5,10 @@ import os
 import sys
 from typing import Any, Dict
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+from paths import data_dir, settings_file
+
+DATA_DIR = data_dir()
+SETTINGS_FILE = settings_file()
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "theme": "dark",

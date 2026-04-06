@@ -20,7 +20,10 @@ a = Analysis(
     ['desktop_app.py'],
     pathex=[],
     binaries=[],
-    datas=_tk_datas(),
+    datas=_tk_datas() + [
+        ("PRIVACY_POLICY.md", "."),
+        ("EULA.txt", "."),
+    ],
     hiddenimports=['pynput.keyboard._win32', 'pynput.mouse._win32'],
     hookspath=[],
     hooksconfig={},

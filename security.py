@@ -14,12 +14,13 @@ import threading
 from functools import lru_cache
 from cryptography.fernet import Fernet
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-MODELS_DIR = os.path.join(BASE_DIR, "models")
+from paths import models_dir
+
+MODELS_DIR = models_dir()
 KEY_FILE = os.path.join(MODELS_DIR, "secret.key")
+KEY_FILE_DPAPI = os.path.join(MODELS_DIR, "secret.key.dpapi")
 HASH_FILE = os.path.join(MODELS_DIR, "model.hash")
 CLASSIFIER_HASH_FILE = os.path.join(MODELS_DIR, "classifier.hash")
-os.makedirs(MODELS_DIR, exist_ok=True)
 
 _FILE_LOCK = threading.RLock()
 
@@ -47,20 +48,123 @@ def _restrict_secret_key_permissions(path: str) -> None:
 @lru_cache(maxsize=1)
 def get_or_create_key() -> bytes:
     """Loads the key or creates a new one if it does not exist."""
-    if os.path.exists(KEY_FILE):
-        if os.name == "posix":
+    if os.name == "nt":
+        existing = _dpapi_load_key()
+        if existing:
+            return existing
+    else:
+        if os.path.exists(KEY_FILE):
             try:
                 os.chmod(KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
             except OSError:
                 pass
-        with open(KEY_FILE, "rb") as f:
-            return f.read()
+            with open(KEY_FILE, "rb") as f:
+                return f.read()
 
     key = Fernet.generate_key()
-    with open(KEY_FILE, "wb") as f:
-        f.write(key)
-    _restrict_secret_key_permissions(KEY_FILE)
+    if os.name == "nt":
+        _dpapi_save_key(key)
+    else:
+        with open(KEY_FILE, "wb") as f:
+            f.write(key)
+        _restrict_secret_key_permissions(KEY_FILE)
     return key
+
+
+def _dpapi_save_key(key: bytes) -> None:
+    """
+    Windows-only: protect the Fernet key with DPAPI, tied to current user.
+    Falls back to plaintext file if DPAPI fails (best-effort), but still outside app folder.
+    """
+    try:
+        blob = _dpapi_protect(key)
+        if blob:
+            with open(KEY_FILE_DPAPI, "wb") as f:
+                f.write(blob)
+            _restrict_secret_key_permissions(KEY_FILE_DPAPI)
+            return
+    except Exception:
+        pass
+    try:
+        with open(KEY_FILE, "wb") as f:
+            f.write(key)
+        _restrict_secret_key_permissions(KEY_FILE)
+    except Exception:
+        pass
+
+
+def _dpapi_load_key() -> bytes | None:
+    try:
+        if os.path.exists(KEY_FILE_DPAPI):
+            with open(KEY_FILE_DPAPI, "rb") as f:
+                blob = f.read()
+            if blob:
+                out = _dpapi_unprotect(blob)
+                if out:
+                    return out
+    except Exception:
+        return None
+    try:
+        if os.path.exists(KEY_FILE):
+            with open(KEY_FILE, "rb") as f:
+                key = f.read()
+            return key or None
+    except Exception:
+        return None
+    return None
+
+
+def _dpapi_protect(data: bytes) -> bytes | None:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        in_blob = DATA_BLOB(len(data), ctypes.cast(ctypes.create_string_buffer(data), ctypes.POINTER(ctypes.c_byte)))
+        out_blob = DATA_BLOB()
+
+        if not crypt32.CryptProtectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+            return None
+        try:
+            ptr = ctypes.cast(out_blob.pbData, ctypes.POINTER(ctypes.c_char))
+            return ctypes.string_at(ptr, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _dpapi_unprotect(blob: bytes) -> bytes | None:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        in_blob = DATA_BLOB(len(blob), ctypes.cast(ctypes.create_string_buffer(blob), ctypes.POINTER(ctypes.c_byte)))
+        out_blob = DATA_BLOB()
+        if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+            return None
+        try:
+            ptr = ctypes.cast(out_blob.pbData, ctypes.POINTER(ctypes.c_char))
+            return ctypes.string_at(ptr, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
 
 
 def session_state_hmac_key() -> bytes:
@@ -156,8 +260,15 @@ def read_decrypted(filepath: str, header: str) -> str:
         try:
             return cipher.decrypt(data).decode("utf-8")
         except Exception:
-            with open(filepath, "r", encoding="utf-8") as f:
-                return f.read()
+            # Production behavior: never fall back to plaintext.
+            # (Dev override: BIOAUTH_ALLOW_PLAINTEXT=1)
+            if os.environ.get("BIOAUTH_ALLOW_PLAINTEXT", "").strip() == "1":
+                try:
+                    with open(filepath, "r", encoding="utf-8") as f:
+                        return f.read()
+                except Exception:
+                    return header + "\n"
+            return header + "\n"
 
 
 def rotate_encrypted(filepath: str, header: str, max_bytes: int = 5 * 1024 * 1024):
@@ -197,8 +308,10 @@ def save_model_hash(model_path: str):
 
 def verify_model_hash(model_path: str) -> bool:
     """Verifies that the model has not been modified."""
-    if not os.path.exists(HASH_FILE):
+    if not os.path.exists(model_path):
         return True
+    if not os.path.exists(HASH_FILE):
+        return False
 
     with open(model_path, "rb") as f:
         content = f.read()

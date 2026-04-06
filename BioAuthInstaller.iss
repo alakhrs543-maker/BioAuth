@@ -2,8 +2,8 @@
 
 #define MyAppName "BioAuth Desktop"
 #define MyAppVersion "1.0.0"
-#define MyAppPublisher "BioAuth"
-#define MyAppURL "https://example.com"
+#define MyAppPublisher "Mohammed Al-akhras"
+#define MyAppURL "https://github.com/alakhrs543-maker/BioAuth"
 #define MyAppExeName "BioAuth.exe"
 
 [Setup]
@@ -17,7 +17,7 @@ AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\BioAuth Desktop
 DefaultGroupName=BioAuth Desktop
 AllowNoIcons=yes
-LicenseFile=
+LicenseFile=EULA.txt
 InfoBeforeFile=
 InfoAfterFile=
 OutputDir=installer
@@ -37,6 +37,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "dist\BioAuth\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "PRIVACY_POLICY.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BioAuthDesktop"; Flags: uninsdeletevalue
 
 [Icons]
 Name: "{group}\BioAuth Desktop"; Filename: "{app}\{#MyAppExeName}"

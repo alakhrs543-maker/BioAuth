@@ -16,6 +16,7 @@ from sklearn.ensemble import RandomForestClassifier
 
 from auth import mark_profile_state, slugify_username
 from features import extract_keyboard_features, extract_mouse_features
+from paths import live_session_dir, models_dir, sessions_dir
 from security import (
     read_decrypted,
     remove_classifier_hash,
@@ -28,11 +29,9 @@ from security import (
     verify_user_classifier_hash,
 )
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-MODELS_DIR = os.path.join(BASE_DIR, "models")
-DATA_DIR = os.path.join(BASE_DIR, "data")
-SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
-LIVE_SESSION_DIR = os.path.join(DATA_DIR, "live_session")
+MODELS_DIR = models_dir()
+SESSIONS_DIR = sessions_dir()
+LIVE_SESSION_DIR = live_session_dir()
 
 try:
     from pyod.models.iforest import IForest
@@ -46,8 +45,7 @@ CLASSIFIER_FILE = os.path.join(MODELS_DIR, "classifier.pkl")
 METADATA_FILE = os.path.join(MODELS_DIR, "metadata.json")
 
 os.makedirs(MODELS_DIR, exist_ok=True)
-os.makedirs(SESSIONS_DIR, exist_ok=True)
-os.makedirs(LIVE_SESSION_DIR, exist_ok=True)
+# created by paths helpers
 
 KB_HEADER = "key,event,timestamp"
 MS_HEADER = "x,y,event,timestamp"

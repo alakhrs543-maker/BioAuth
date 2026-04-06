@@ -6,9 +6,9 @@ import time
 
 _SESSION_STATE_LOCK = threading.Lock()
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-CONTROL_DIR = os.path.join(BASE_DIR, "data", "control")
-os.makedirs(CONTROL_DIR, exist_ok=True)
+from paths import control_dir
+
+CONTROL_DIR = control_dir()
 
 # -------------------------
 # Stop control system

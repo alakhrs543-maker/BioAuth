@@ -15,12 +15,12 @@ from typing import Optional
 from pynput import keyboard, mouse
 
 from control import clear_stop, read_session_state, should_stop, write_session_state
+from paths import live_session_dir, sessions_dir
 from security import append_encrypted_rows, get_or_create_key, read_decrypted, rotate_encrypted, write_encrypted
 
 MAX_SIZE = 5 * 1024 * 1024
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-LIVE_DIR = os.path.join(BASE_DIR, "data", "live_session")
-ARCHIVE_DIR = os.path.join(BASE_DIR, "data", "sessions")
+LIVE_DIR = live_session_dir()
+ARCHIVE_DIR = sessions_dir()
 AUTHORIZED_ARCHIVE_DIR = os.path.join(ARCHIVE_DIR, "authorized")
 UNAUTHORIZED_ARCHIVE_DIR = os.path.join(ARCHIVE_DIR, "unauthorized")
 

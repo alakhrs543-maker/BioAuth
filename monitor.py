@@ -14,9 +14,9 @@ from typing import Any, Dict
 from app_settings import load_settings
 from control import clear_stop, read_session_state, request_stop, should_stop, write_session_state
 from model import SecurityError, load_model, load_user_model, predict_live_session, predict_live_session_for_user
+from paths import data_dir
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+DATA_DIR = data_dir()
 LOG_FILE = os.path.join(DATA_DIR, "monitor_log.json")
 CHECK_INTERVAL = 12
 WARNING_LIMIT = 3
@@ -160,6 +160,22 @@ def _lock_app_state(session_id: str, risk: int, avg_risk: float, ml: int) -> Non
     )
 
 
+def _lock_and_stop_for_intruder(session_id: str, risk: int, avg_risk: float, ml: int, ts: str) -> None:
+    _lock_app_state(session_id=session_id, risk=risk, avg_risk=avg_risk, ml=ml)
+    _stop_logger_for_context()
+    append_log(
+        {
+            "time": ts,
+            "status": "locked",
+            "risk": risk,
+            "avg_risk": round(avg_risk, 2),
+            "ml": ml,
+            "expected_user": _slugify(EXPECTED_USER or "") or None,
+            "session_id": session_id,
+        }
+    )
+
+
 def monitor():
     global _running
     _running = True
@@ -243,6 +259,17 @@ def monitor():
                     )
                 _write_monitor_state(decision=decision, extra=extra)
 
+                if decision == "intruder":
+                    _lock_and_stop_for_intruder(
+                        session_id=session_id,
+                        risk=risk,
+                        avg_risk=avg_risk,
+                        ml=ml,
+                        ts=ts,
+                    )
+                    warnings = 0
+                    continue
+
                 if len(risk_buffer) < MIN_SAMPLES_FOR_ACTION:
                     continue
 
@@ -260,20 +287,12 @@ def monitor():
                             elapsed = 0.0
                         if elapsed < MIN_SESSION_SECONDS_BEFORE_LOCK:
                             continue
-                        # Write lock decision first, then stop logger to ensure
-                        # session archive gets the final intruder label.
-                        _lock_app_state(session_id=session_id, risk=risk, avg_risk=avg_risk, ml=ml)
-                        _stop_logger_for_context()
-                        append_log(
-                            {
-                                "time": ts,
-                                "status": "locked",
-                                "risk": risk,
-                                "avg_risk": round(avg_risk, 2),
-                                "ml": ml,
-                                "expected_user": _slugify(EXPECTED_USER or "") or None,
-                                "session_id": session_id,
-                            }
+                        _lock_and_stop_for_intruder(
+                            session_id=session_id,
+                            risk=risk,
+                            avg_risk=avg_risk,
+                            ml=ml,
+                            ts=ts,
                         )
                         warnings = 0
                 else:

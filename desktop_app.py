@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +32,8 @@ def _runtime_base_dir() -> str:
 BASE_DIR = _runtime_base_dir()
 LOGGER_SCRIPT = os.path.join(BASE_DIR, "logger.py")
 MONITOR_SCRIPT = os.path.join(BASE_DIR, "monitor.py")
+PRIVACY_POLICY_PATH = os.path.join(BASE_DIR, "PRIVACY_POLICY.md")
+PRIVACY_POLICY_VERSION = "2026-04-06"
 
 APP_BG = "#050b14"
 SURFACE_BG = "#09111f"
@@ -53,6 +56,9 @@ LINE = "#1f2a44"
 SOFT_PANEL = "#0b1424"
 SOFT_PANEL_2 = "#0d1a2f"
 REFRESH_MS = 1500
+MONITOR_START_POLL_MS = 100
+MONITOR_START_GRACE_MS = 1500
+FORCED_SIGNOUT_POLL_MS = 100
 MIN_ENROLLMENT_SESSIONS = 3
 THEME_PRESETS: Dict[str, Dict[str, str]] = {
     "dark": {
@@ -408,6 +414,11 @@ class BioAuthDesktopApp(tk.Tk):
         self._history_window: Optional[tk.Toplevel] = None
         self._settings_window: Optional[tk.Toplevel] = None
         self._resume_protection_after_signin = False
+        self._pending_monitor_start = False
+        self._pending_monitor_user_id: Optional[str] = None
+        self._monitor_start_deadline = 0.0
+        self._pending_forced_signout = False
+        self._pending_forced_signout_resume = False
 
         self.configure(bg=THEME_PRESETS[self.theme_mode]["app_bg"])
         self.geometry("1280x860")
@@ -422,11 +433,132 @@ class BioAuthDesktopApp(tk.Tk):
         self._build_auth_view()
         self._build_home_view()
         self._apply_language()
+        if not self._ensure_privacy_consent():
+            self.destroy()
+            raise SystemExit(0)
         self.show_auth_view()
         if background:
             self.withdraw()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(REFRESH_MS, self._periodic_refresh)
+
+    def _ensure_privacy_consent(self) -> bool:
+        """
+        Require explicit consent before monitoring keyboard/mouse dynamics.
+        In background mode, do not run silently without consent.
+        """
+        settings = self.app_settings or {}
+        accepted = bool(settings.get("consent_accepted"))
+        version_ok = str(settings.get("consent_version", "")).strip() == PRIVACY_POLICY_VERSION
+        if accepted and version_ok:
+            return True
+
+        if self.background_mode:
+            return False
+
+        win = tk.Toplevel(self)
+        win.title("BioAuth Consent & Privacy")
+        win.configure(bg=THEME_PRESETS[self.theme_mode]["app_bg"])
+        win.geometry("820x640")
+        win.minsize(780, 580)
+        win.transient(self)
+        win.grab_set()
+
+        palette = THEME_PRESETS[self.theme_mode]
+        header = tk.Label(
+            win,
+            text="Consent required (first run)",
+            bg=palette["app_bg"],
+            fg=palette["text"],
+            font=("Segoe UI", 14, "bold"),
+        )
+        header.pack(padx=18, pady=(18, 8), anchor="w")
+
+        subtitle = tk.Label(
+            win,
+            text=(
+                "BioAuth monitors keyboard/mouse dynamics locally to estimate risk and may lock the workstation.\n"
+                "Please review and accept the Privacy Policy before using the app."
+            ),
+            bg=palette["app_bg"],
+            fg=palette["muted"],
+            justify="left",
+            font=("Segoe UI", 10),
+        )
+        subtitle.pack(padx=18, pady=(0, 12), anchor="w")
+
+        frame = ttk.Frame(win, style="App.TFrame")
+        frame.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        text = tk.Text(
+            frame,
+            wrap="word",
+            bg=palette.get("entry_bg", palette["card_bg"]),
+            fg=palette["text"],
+            insertbackground=palette["text"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=palette["line"],
+        )
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        policy_text = ""
+        try:
+            if os.path.exists(PRIVACY_POLICY_PATH):
+                with open(PRIVACY_POLICY_PATH, "r", encoding="utf-8") as f:
+                    policy_text = f.read()
+        except Exception:
+            policy_text = ""
+        if not policy_text:
+            policy_text = "Privacy policy file was not found in this installation."
+        text.insert("1.0", policy_text)
+        text.configure(state="disabled")
+
+        accepted_var = tk.BooleanVar(value=False)
+        chk = ttk.Checkbutton(win, text="I have read and accept the Privacy Policy.", variable=accepted_var)
+        chk.pack(padx=18, pady=(4, 10), anchor="w")
+
+        btns = ttk.Frame(win, style="App.TFrame")
+        btns.pack(fill="x", padx=18, pady=(0, 18))
+
+        def _open_policy():
+            try:
+                if os.path.exists(PRIVACY_POLICY_PATH):
+                    webbrowser.open(PRIVACY_POLICY_PATH)
+                else:
+                    webbrowser.open("https://github.com/alakhrs543-maker/BioAuth")
+            except Exception:
+                pass
+
+        def _decline():
+            win._result = False  # type: ignore[attr-defined]
+            win.destroy()
+
+        def _accept():
+            if not accepted_var.get():
+                messagebox.showwarning("Consent required", "Please check the acceptance box to continue.")
+                return
+            save_settings(
+                {
+                    "consent_accepted": True,
+                    "consent_version": PRIVACY_POLICY_VERSION,
+                    "consent_accepted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+            self.app_settings = load_settings()
+            win._result = True  # type: ignore[attr-defined]
+            win.destroy()
+
+        ttk.Button(btns, text="Open policy", command=_open_policy).pack(side="left")
+        ttk.Button(btns, text="Decline", command=_decline).pack(side="right")
+        ttk.Button(btns, text="Accept", command=_accept).pack(side="right", padx=(0, 10))
+
+        win._result = False  # type: ignore[attr-defined]
+        self.wait_window(win)
+        return bool(getattr(win, "_result", False))
 
     def _tr(self, key: str, **kwargs) -> str:
         lang = self.language.get() if self.language.get() in LANG else "en"
@@ -896,9 +1028,92 @@ class BioAuthDesktopApp(tk.Tk):
         state = read_session_state(default={})
         if not state.get("active"):
             clear_session_state()
+            self._pending_forced_signout = False
+            self._pending_forced_signout_resume = False
+        self._clear_pending_monitor_start()
         clear_stop("monitor")
         if self.current_user:
             clear_stop(self._logger_key())
+
+    def _clear_pending_monitor_start(self) -> None:
+        self._pending_monitor_start = False
+        self._pending_monitor_user_id = None
+        self._monitor_start_deadline = 0.0
+
+    def _session_flow(self, state: Dict[str, Any]) -> str:
+        state = state if isinstance(state, dict) else {}
+        decision = str(state.get("decision") or "").strip().lower()
+        session_kind = str(state.get("session_kind") or "").strip().lower()
+        forced_stop = bool(state.get("forced_stop") or state.get("app_locked") or decision == "intruder")
+
+        if self._pending_forced_signout:
+            return "protected_forced_stop" if forced_stop or state.get("active") else "stopping"
+        if self._pending_monitor_start:
+            return "protected_starting"
+        if not state.get("active"):
+            return "idle"
+        if session_kind == "enrollment":
+            return "enrollment_active"
+        if forced_stop:
+            return "protected_forced_stop"
+        if decision == "suspicious":
+            return "protected_warning"
+        return "protected_active"
+
+    def _poll_pending_monitor_start(self) -> None:
+        if not self._pending_monitor_start:
+            return
+        if not self.current_user or self._pending_monitor_user_id != self.current_user.get("user_id"):
+            self._clear_pending_monitor_start()
+            return
+
+        monitor_proc = self.running_processes.get("monitor")
+        if monitor_proc is not None and monitor_proc.poll() is None:
+            self._clear_pending_monitor_start()
+            self.refresh_home_view()
+            return
+
+        logger_proc = self.running_processes.get("logger")
+        logger_alive = logger_proc is not None and logger_proc.poll() is None
+        state = self._active_state_for_current_user()
+        ready = bool(state.get("active")) and str(state.get("session_kind") or "").strip().lower() == "protected"
+        deadline_hit = time.time() >= self._monitor_start_deadline
+
+        if ready or (logger_alive and deadline_hit):
+            self._start_process("monitor", [MONITOR_SCRIPT, self.current_user["user_id"]])
+            self._clear_pending_monitor_start()
+            self.refresh_home_view()
+            return
+
+        if not logger_alive or self._pending_forced_signout:
+            self._clear_pending_monitor_start()
+            self.refresh_home_view()
+            return
+
+        self.after(MONITOR_START_POLL_MS, self._poll_pending_monitor_start)
+
+    def _complete_forced_signout_if_stopped(self) -> None:
+        if not self._pending_forced_signout:
+            return
+
+        state = self._active_state_for_current_user()
+        logger_proc = self.running_processes.get("logger")
+        monitor_proc = self.running_processes.get("monitor")
+        logger_alive = logger_proc is not None and logger_proc.poll() is None
+        monitor_alive = monitor_proc is not None and monitor_proc.poll() is None
+
+        if state.get("active") or logger_alive or monitor_alive:
+            self.after(FORCED_SIGNOUT_POLL_MS, self._complete_forced_signout_if_stopped)
+            return
+
+        clear_session_state()
+        self._pending_forced_signout = False
+        self.current_user = None
+        self._resume_protection_after_signin = self._pending_forced_signout_resume
+        self._pending_forced_signout_resume = False
+        self._last_popup_signature = None
+        self._set_status(self._tr("forced_signout"), "danger")
+        self.show_auth_view()
 
     def _format_elapsed(self, started_at: Any) -> str:
         try:
@@ -945,6 +1160,10 @@ class BioAuthDesktopApp(tk.Tk):
     def logout(self) -> None:
         if self.current_user:
             self.stop_current_session(silent=True)
+        self._clear_pending_monitor_start()
+        self._pending_forced_signout = False
+        self._pending_forced_signout_resume = False
+        self._resume_protection_after_signin = False
         self.current_user = None
         self._last_popup_signature = None
         self.show_auth_view()
@@ -953,9 +1172,10 @@ class BioAuthDesktopApp(tk.Tk):
         if not self.current_user:
             return
         state = self._active_state_for_current_user()
-        if state.get("active"):
+        if self._session_flow(state) != "idle":
             self._set_status(self._tr("already_running"), "warn")
             return
+        self._clear_pending_monitor_start()
         clear_stop(self._logger_key())
         clear_stop("monitor")
         clear_session_state()
@@ -974,19 +1194,27 @@ class BioAuthDesktopApp(tk.Tk):
             self._set_status(self._tr("profile_not_ready"), "warn")
             return
         state = self._active_state_for_current_user()
-        if state.get("active"):
+        if self._session_flow(state) != "idle":
             self._set_status(self._tr("already_running"), "warn")
             return
+        self._clear_pending_monitor_start()
         clear_stop(self._logger_key())
         clear_stop("monitor")
         clear_session_state()
-        self._start_process("logger", [LOGGER_SCRIPT, self.current_user["user_id"], "protected"])
-        time.sleep(0.35)
-        self._start_process("monitor", [MONITOR_SCRIPT, self.current_user["user_id"]])
+        started = self._start_process("logger", [LOGGER_SCRIPT, self.current_user["user_id"], "protected"])
+        if not started:
+            self._set_status(self._tr("already_running"), "warn")
+            self.refresh_home_view()
+            return
+        self._pending_monitor_start = True
+        self._pending_monitor_user_id = self.current_user["user_id"]
+        self._monitor_start_deadline = time.time() + (MONITOR_START_GRACE_MS / 1000.0)
+        self.after(MONITOR_START_POLL_MS, self._poll_pending_monitor_start)
         self._set_status(self._tr("protected_started"), "success")
         self.refresh_home_view()
 
     def stop_current_session(self, silent: bool = False) -> None:
+        self._clear_pending_monitor_start()
         if self.current_user:
             request_stop(self._logger_key())
         request_stop("monitor")
@@ -1309,6 +1537,7 @@ class BioAuthDesktopApp(tk.Tk):
         profile = user_profile_status(user["user_id"])
         sessions = summarize_user_sessions(user["user_id"])[:12]
         state = self._active_state_for_current_user()
+        flow = self._session_flow(state)
 
         self.welcome_label.configure(text=self._tr("welcome", name=user.get("display_name")))
         self.subtitle_label.configure(text=self._tr("home_subtitle"), justify="right" if self._is_ar() else "left")
@@ -1335,8 +1564,9 @@ class BioAuthDesktopApp(tk.Tk):
         decision = str(state.get("decision") or "idle")
         risk_text = str(state.get("risk")) if state.get("risk") not in (None, "") else "—"
         avg_text = str(state.get("avg_risk")) if state.get("avg_risk") not in (None, "") else "—"
-        active_text = self._tr("status_active") if state.get("active") else self._tr("status_idle")
-        elapsed_text = self._format_elapsed(state.get("started_at")) if state.get("active") else self._tr("elapsed_none")
+        session_active = flow != "idle"
+        active_text = self._tr("status_active") if session_active else self._tr("status_idle")
+        elapsed_text = self._format_elapsed(state.get("started_at")) if session_active else self._tr("elapsed_none")
         self._set_card_lines(
             self.protection_card,
             [
@@ -1360,7 +1590,19 @@ class BioAuthDesktopApp(tk.Tk):
         tone = "info"
         chip_text = self._tr("chip_idle")
         chip_bg, chip_fg = INFO_BG, INFO_FG
-        if state.get("active"):
+        if flow == "protected_starting":
+            tone = "success"
+            chip_text = self._tr("chip_active")
+            chip_bg, chip_fg = SUCCESS_BG, SUCCESS_FG
+        elif flow == "protected_warning":
+            tone = "warn"
+            chip_text = self._tr("chip_warn")
+            chip_bg, chip_fg = WARN_BG, WARN_FG
+        elif flow in ("protected_forced_stop", "stopping"):
+            tone = "danger"
+            chip_text = self._tr("chip_danger")
+            chip_bg, chip_fg = DANGER_BG, DANGER_FG
+        elif state.get("active"):
             lower = decision.lower()
             if lower in ("legit", "legitimate", "accepted"):
                 tone = "success"
@@ -1376,16 +1618,21 @@ class BioAuthDesktopApp(tk.Tk):
                 chip_bg, chip_fg = DANGER_BG, DANGER_FG
         self.trust_chip.configure(text=chip_text, bg=chip_bg, fg=chip_fg)
 
-        if state.get("active"):
+        if flow == "protected_starting":
+            self._set_status(self._tr("protected_started"), "success")
+        elif flow == "stopping":
+            self._set_status(self._tr("forced_signout"), "danger")
+        elif state.get("active"):
             self._set_status(self._tr("status_active_msg", decision=decision, risk=risk_text, avg=avg_text, elapsed=elapsed_text), tone)
         elif profile.get("ready"):
             self._set_status(self._tr("status_profile_ready"), "success")
         else:
             self._set_status(self._tr("status_profile_not_ready"), "info")
 
-        self.enroll_btn.state(["!disabled"] if not state.get("active") else ["disabled"])
-        self.protect_btn.state(["!disabled"] if (not state.get("active") and profile.get("ready")) else ["disabled"])
-        self.stop_btn.state(["!disabled"] if state.get("active") else ["disabled"])
+        self.enroll_btn.state(["!disabled"] if not session_active else ["disabled"])
+        self.protect_btn.state(["!disabled"] if (not session_active and profile.get("ready")) else ["disabled"])
+        stop_enabled = flow in ("enrollment_active", "protected_starting", "protected_active", "protected_warning", "protected_forced_stop")
+        self.stop_btn.state(["!disabled"] if stop_enabled else ["disabled"])
         self.train_btn.state(["disabled"] if self.training_in_progress else ["!disabled"])
 
         self.session_table.delete(*self.session_table.get_children())
@@ -1407,17 +1654,17 @@ class BioAuthDesktopApp(tk.Tk):
     def _handle_state_alerts(self, state: Dict[str, Any]) -> None:
         if not self.current_user or not state:
             return
+        flow = self._session_flow(state)
         session_id = state.get("session_id") or ""
         decision = str(state.get("decision") or "").lower()
         token = state.get("alert_token") or state.get("updated_at_text") or ""
         signature = f"{session_id}:{decision}:{token}"
         if signature == self._last_popup_signature:
             return
-        if decision == "suspicious" and state.get("active"):
+        if flow == "protected_warning":
             self._last_popup_signature = signature
             messagebox.showwarning(self._tr("alert_warn_title"), self._tr("alert_warn_msg"))
-            self._force_return_to_sign_in()
-        elif decision == "intruder" and state.get("active"):
+        elif flow == "protected_forced_stop" and (decision == "intruder" or state.get("forced_stop") or state.get("app_locked")):
             self._last_popup_signature = signature
             messagebox.showerror(
                 self._tr("alert_lock_title"),
@@ -1426,16 +1673,17 @@ class BioAuthDesktopApp(tk.Tk):
             self._force_return_to_sign_in()
 
     def _force_return_to_sign_in(self) -> None:
+        if self._pending_forced_signout:
+            return
         should_resume = bool(self.current_user)
+        self._clear_pending_monitor_start()
+        self._pending_forced_signout = True
+        self._pending_forced_signout_resume = should_resume
         if self.current_user:
             request_stop(self._logger_key())
         request_stop("monitor")
-        time.sleep(0.2)
-        clear_session_state()
-        self.current_user = None
-        self._resume_protection_after_signin = should_resume
-        self._set_status(self._tr("forced_signout"), "danger")
-        self.show_auth_view()
+        self.refresh_home_view()
+        self.after(FORCED_SIGNOUT_POLL_MS, self._complete_forced_signout_if_stopped)
 
     def _periodic_refresh(self) -> None:
         self._cleanup_processes()
@@ -1450,7 +1698,6 @@ class BioAuthDesktopApp(tk.Tk):
             return
         try:
             self.stop_current_session(silent=True)
-            time.sleep(0.2)
         except Exception:
             pass
         try:

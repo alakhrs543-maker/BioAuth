@@ -15,10 +15,9 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-USERS_FILE = os.path.join(DATA_DIR, "users.json")
-os.makedirs(DATA_DIR, exist_ok=True)
+from paths import users_file
+
+USERS_FILE = users_file()
 
 MAX_LOGIN_FAILS = 5
 LOCKOUT_SECONDS = 300
@@ -78,8 +77,11 @@ def create_user(username: str, password: str, display_name: str = "") -> Dict[st
     user_id = slugify_username(username)
     if not user_id:
         return {"ok": False, "message": "Please enter a valid username."}
-    if len(password or "") < 6:
-        return {"ok": False, "message": "Password must be at least 6 characters."}
+    pw = password or ""
+    if len(pw) < 10:
+        return {"ok": False, "message": "Password must be at least 10 characters."}
+    if not any(ch.isalpha() for ch in pw) or not any(ch.isdigit() for ch in pw):
+        return {"ok": False, "message": "Password must include at least one letter and one number."}
 
     users = _load_users()
     if user_id in users:
@@ -148,8 +150,11 @@ def change_password(user_id: str, current_password: str, new_password: str) -> D
         return {"ok": False, "message": "Account not found."}
     if not _verify_password(user, current_password):
         return {"ok": False, "message": "Current password is incorrect."}
-    if len(new_password or "") < 6:
-        return {"ok": False, "message": "New password must be at least 6 characters."}
+    pw = new_password or ""
+    if len(pw) < 10:
+        return {"ok": False, "message": "New password must be at least 10 characters."}
+    if not any(ch.isalpha() for ch in pw) or not any(ch.isdigit() for ch in pw):
+        return {"ok": False, "message": "New password must include at least one letter and one number."}
 
     salt = secrets.token_bytes(16)
     user["password_salt"] = base64.b64encode(salt).decode("ascii")
